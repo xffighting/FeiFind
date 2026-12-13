@@ -1,0 +1,30 @@
+name: macOS checks
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test
+        run: bash scripts/test.sh
+      - name: Build and package
+        run: bash scripts/package.sh
+      - name: Check version, archive and rollback
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash scripts/check-release.sh "$GITHUB_REF_NAME"
+          else
+            bash scripts/check-release.sh
+          fi

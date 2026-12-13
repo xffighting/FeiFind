@@ -1,0 +1,18 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+*.xcuserstate
+
+# Local credentials, metadata and release artifacts
+.env
+.env.*
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.app/
+*.zip
+*.sha256
+preferences.json
+index.v1
