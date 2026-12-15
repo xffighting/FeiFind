@@ -9,6 +9,7 @@ import LauncherUI
     private let storage: Storage
     private let smoke: Smoke?
     private let runner = QueryRunner()
+    private var picker: PickerBridge?
     private var preferences = Preferences()
     private var query = Query()
     private var statusItem: NSStatusItem?
@@ -54,6 +55,7 @@ import LauncherUI
         index.onUpdate = { [weak self] in
             guard let self else { return }
             if self.launcher.isVisible { self.search() }
+            self.picker?.update(snapshot: self.index.snapshot, preferences: self.preferences)
         }
         index.onStatus = { [weak self] in self?.updateStatus() }
         index.start(preferences.scope)
@@ -65,6 +67,7 @@ import LauncherUI
         } else {
             if !key.registered { conflictNotice() }
             show()
+            configurePicker()
         }
     }
 
@@ -73,8 +76,8 @@ import LauncherUI
         return true
     }
     func applicationWillTerminate(_ notification: Notification) { stop() }
-    private func stop() { runner.cancel(); key.stop(); index.stop(); launcher.hide() }
-    @objc private func show() { updateStatus(); launcher.show() }
+    private func stop() { picker?.stop(); picker = nil; runner.cancel(); key.stop(); index.stop(); launcher.hide() }
+    @objc private func show() { picker?.dismiss(); updateStatus(); launcher.show() }
     private func search() {
         let total = index.snapshot.count
         runner.run(query, in: index.snapshot, preferences: preferences) { [weak self] hits in
@@ -102,10 +105,13 @@ import LauncherUI
             return false
         }
         let changedScope = preferences.scope != next.scope
+        let changedPicker = preferences.pickerEnabled != next.pickerEnabled
         preferences = next
         if changedScope {
+            picker?.dismiss()
             runner.cancel(); lastHits = []; launcher.hide(); index.start(next.scope, rebuild: true)
         } else if launcher.isVisible { search() }
+        if changedPicker { configurePicker() }
         return true
     }
 
@@ -134,6 +140,9 @@ import LauncherUI
             }
         }
         add("收录系统与公共应用", #selector(toggleApps)).state = preferences.scope.applications ? .on : .off
+        let enabled = preferences.pickerEnabled == true
+        add("选文件时自动弹出（试用）", #selector(togglePicker)).state = enabled ? .on : .off
+        if enabled && !AXIsProcessTrusted() { add("等待辅助功能权限 · 查看说明…", #selector(pickerHelp)) }
         add("改用 \(otherKeyName)", #selector(changeKey))
         if !key.registered { add("重试注册 \(keyName)", #selector(retryKey)) }
         add("清除最近打开记录…", #selector(clearHistory))
@@ -170,6 +179,29 @@ import LauncherUI
         }
     }
     @objc private func toggleApps() { change { $0.scope.applications.toggle() } }
+    private func configurePicker() {
+        guard smoke == nil, preferences.pickerEnabled == true else { picker?.stop(); picker = nil; return }
+        if picker == nil { picker = PickerBridge() }
+        picker?.update(snapshot: index.snapshot, preferences: preferences)
+    }
+
+    @objc private func togglePicker() {
+        if preferences.pickerEnabled == true { change { $0.pickerEnabled = false }; return }
+        let alert = NSAlert()
+        alert.messageText = "在系统「打开」窗口中使用飞寻？"
+        alert.informativeText = "普通搜索不需要辅助功能权限。此权限可让应用查看和操作其他应用的界面。开启后，飞寻检查前台窗口结构，在兼容的打开面板中尝试预选文件，不读取聊天记录或自动提交。\n\n选中变化可能通知对方应用。请核对后自行确认；无法预选时请手动拖入。可在菜单栏关闭联动，在系统设置中撤销权限。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "开启联动")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn,
+              change({ $0.pickerEnabled = true }), !AXIsProcessTrusted() else { return }
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+    }
+
+    @objc private func pickerHelp() {
+        inform("尚未获得辅助功能权限", "如需联动，请在系统设置 → 隐私与安全性 → 辅助功能中允许飞寻，必要时重新启动飞寻。否则可关闭联动，仍可按 \(keyName) 搜索，然后手动拖入「打开」窗口。")
+    }
     private var usedFallback = false
     private func registerShortcut(switchKey: Bool = false) {
         let preferred = switchKey ? !preferences.alternateKey : preferences.alternateKey
