@@ -26,17 +26,40 @@ For local development only, if both shortcuts are occupied, `FEIFIND_SMOKE_ISOLA
 
 ### Picker trial
 
-`swift scripts/picker-host.swift --self-test` exercises presentation and cancellation only. Synthetic AX tests do not establish native preselection. `AXDocument` is not a guaranteed navigation API and was not advertised as writable in a local probe. If the host or system cannot provide verifiable selection, check the original panel manually. Do not simulate keystrokes, paste paths or press Open.
+Keep three kinds of evidence separate:
 
-For **manual** acceptance in a disposable account, run the trial separately, enable the picker and personally decide whether to grant Accessibility. Run one command at a time. Each manual case creates a temporary `~/FeiFind-Picker-…` folder with a synthetic file under B; use the default search scope and wait for indexing. If interrupted, inspect the exact fixture folder before any cleanup.
+- `bash scripts/test.sh` without arguments includes `swift -DTEST_PICKER_HOST_RULES scripts/picker-host.swift --self-test` (rules and fixture only, **no GUI**). Neither this nor synthetic AX tests establish native preselection.
+- `swift scripts/picker-host.swift --self-test` **without** the define presents real panels and cancels them. It tests only presentation and cancellation, not FeiFind.
+- The following **manual** cases require a person to observe FeiFind. `AXDocument` is not a guaranteed navigation API and was not advertised as writable in a local probe. Never simulate keystrokes, paste paths, manually select files or press Open or Save.
+
+Run the trial separately in a disposable account. Start each case with the picker enabled and Accessibility granted **only by the tester's choice**. If unavailable, mark unverified. Run one command at a time. Each creates a fresh `~/FeiFind-Picker-…` folder with empty A and a synthetic file under B; use the default search scope and allow indexing. If interrupted, inspect the exact fixture folder before any cleanup.
 
 ```bash
 swift scripts/picker-host.swift --same
 swift scripts/picker-host.swift --cross
+swift scripts/picker-host.swift --escape
+swift scripts/picker-host.swift --focus
 swift scripts/picker-host.swift --save
+swift scripts/picker-host.swift --disable
+swift scripts/picker-host.swift --revoke
 ```
 
-In each Open case verify the host, starting folder (B then A) and search focus. Type the printed query ending in `xmbj`, check the full path, then press Return **only in FeiFind**. Do not manually select the target. A pass requires the host to observe exactly B/项目报价.xlsx while still visible, then cancel without `.OK`. For Save, verify no picker and cancel manually. Record no popup, unsupported view, manual fallback, timeout or unknown state separately from success. Repeat for Escape, changing focus, opt-out, permission loss and restoration of the old app. Do not infer WeChat support from this host or test a live account.
+**Open, positive.** Start in B (`--same`) or A (`--cross`), nothing selected. Verify that FeiFind appeared for this host with search focused. Type the displayed query ending in `xmbj`, check the full path, then press Return **only in FeiFind**. Record separately (1) host observed exactly B/项目报价.xlsx in the visible panel for at least 2 seconds, then cancelled without `.OK`; (2) you saw **FeiFind dismiss first while the original panel remained open**. The observation window exceeds the 1.5-second preselection budget but starts at a different time. `.cancel` is not proof of AX readback, dismissal or the absence of selection callbacks.
+
+**Open, interruptions.** Start in A, nothing selected. First personally verify that FeiFind appeared for this host and search has focus. If not, click Cancel and mark **unverified**, never pass. Before any write, without Return or double-click, perform only the specified action:
+
+| Case | Action |
+| --- | --- |
+| `--escape` | Press Esc once **in FeiFind**. |
+| `--focus` | Switch to another app, then return to the same panel. |
+| `--disable` | Turn the picker off in FeiFind's menu, then return. Re-enable only by choice before another case. |
+| `--revoke` | Only with separate authorization, personally revoke Accessibility for FeiFind and return. Otherwise skip as unverified. |
+
+After dismissal or return, watch the same panel for **at least 3 seconds**: no reappearance, no stale operation, still in A, nothing selected, no submission. Finally **click Cancel yourself**. The host observes directory, selection and completion, not the trigger, focus, timing since interruption or popup. Any selection, even of the intended file, is a separate failure (`wrongSelection`); unexpected navigation (`changedDirectory`), reappearance, early closure or `.OK` also fail.
+
+**Save.** With the picker enabled and authorized, observe for at least 3 seconds, verify personally that FeiFind never appears, then click Cancel yourself. An unchanged directory and name do not establish the absence of a popup.
+
+Record the host's `observed`, `OK`, `byHost` and `panel` separately from the human result. Only after a successful panel check and cleanup, the host asks for confirmation. Choose `全部符合` only for a fully witnessed case, `不符合` for a violation, or `未验证` (default) for missing evidence. `host=PASS` requires both checks in manual modes; `UNVERIFIED` (exit 3) and `FAIL` (exit 1) never count as passes. Record unsupported views, manual fallback, timeouts and unknown results separately. Test restoration of the old app separately. Do not infer WeChat support or test a live account.
 
 ## 2. Publish only after explicit approval
 
