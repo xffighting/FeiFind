@@ -22,6 +22,197 @@ struct PickerPanelTests {
         return input
     }
 
+    private func withFiles(_ check: (Entry, Entry, Scope) throws -> Void) throws {
+        let fm = FileManager.default
+        let root = "/private/tmp/FeiFind-PickerPanelTests-\(UUID().uuidString)"
+        try fm.createDirectory(atPath: root, withIntermediateDirectories: false)
+        defer {
+            if let actual = realpath(root, nil) {
+                defer { free(actual) }
+                if root.hasPrefix("/private/tmp/FeiFind-PickerPanelTests-"), String(cString: actual) == root {
+                    do { try fm.removeItem(atPath: root) } catch { Issue.record(error) }
+                } else { Issue.record("Unexpected fixture directory") }
+            } else { Issue.record("Missing fixture directory") }
+        }
+        let scope = Scope(roots: [root], applications: false)
+        let packagePath = root + "/报价.numbers"
+        let filePath = root + "/B/报价.numbers"
+        try fm.createDirectory(atPath: packagePath, withIntermediateDirectories: false)
+        try fm.createDirectory(atPath: root + "/B", withIntermediateDirectories: false)
+        try Data().write(to: URL(fileURLWithPath: filePath))
+        let entries = FileScanner.scan(scope).entries
+        let package = try #require(entries.first { $0.path == packagePath })
+        let file = try #require(entries.first { $0.path == filePath })
+        try check(file, package, scope)
+    }
+
+    @Test func invalidOriginalCannotOfferItsPathOrPromoteAnotherFileBeforeRefresh() throws {
+        try withFiles { file, package, scope in
+            try #require(FileScanner.validForPicker(file, in: scope))
+            try Data([1]).write(to: file.url, options: .atomic)
+            let replacement = try #require(FileScanner.scan(scope, under: [file.path]).entries.first)
+            try #require(replacement.inode != file.inode)
+            for original in [file, package] {
+                var input = try showing([original, b])
+                #expect(input.key(125) == .select)
+                #expect(input.key(36) == .consume)
+                #expect(input.key(36, up: true) == .pick(original))
+                #expect(!FileScanner.validForPicker(original, in: scope))
+                let result = PickerOutcome.run(pick: { $0() }, valid: {
+                    FileScanner.validForPicker(original, in: scope)
+                }, current: { true })
+                guard case .failed(let reason) = result else { Issue.record("Expected failure"); return }
+                #expect(reason == .invalidOriginal)
+                input.failed(reason)
+                #expect(!input.picking)
+                #expect(input.entries == [b])
+                #expect(input.selection?.path == nil)
+                let message = reason.message(selection: input.selection)
+                #expect(message.contains("重新搜索"))
+                #expect(!message.contains("复制"))
+                #expect(!message.contains("拖入"))
+                #expect(input.key(36) == .consume)
+                #expect(input.key(36, up: true) == .consume)
+                let refresh = try input.start()
+                let received = input.receive([replacement], for: refresh)
+                #expect(received)
+                #expect(input.selection == nil)
+            }
+        }
+    }
+
+    @Test func unsupportedPickerOffersManualRecoveryOnlyForVerifiedOriginalInCurrentSession() throws {
+        try withFiles { file, _, scope in
+            var input = try showing([file])
+            #expect(input.key(36) == .consume)
+            #expect(input.key(36, up: true) == .pick(file))
+            // An unsupported control can fail before the first file check.
+            var checks = 0
+            let result = PickerOutcome.run(pick: { _ in false }, valid: {
+                checks += 1
+                return FileScanner.validForPicker(file, in: scope)
+            }, current: { true })
+            guard case .failed(let reason) = result else { Issue.record("Expected recovery"); return }
+            #expect(checks == 1)
+            #expect(reason == .unconfirmed)
+            input.failed(reason)
+            #expect(!input.picking)
+            #expect(input.selection == file)
+            let message = reason.message(selection: input.selection)
+            #expect(message.contains("拖入"))
+            #expect(message.contains("复制"))
+            #expect(!reason.message(selection: nil).contains("复制"))
+        }
+    }
+
+    @Test func pickFailureNeverRevivesRejectedFileOrExpiredSession() {
+        var valid = false
+        let rejected = PickerOutcome.run(pick: { check in
+            #expect(!check())
+            valid = true
+            return false
+        }, valid: { valid }, current: { true })
+        #expect(rejected == .failed(.invalidOriginal))
+        let changed = PickerOutcome.run(pick: { check in
+            #expect(check())
+            valid = false
+            return false
+        }, valid: { valid }, current: { true })
+        #expect(changed == .failed(.invalidOriginal))
+        let expired = PickerOutcome.run(pick: { _ in false }, valid: { true }, current: { false })
+        #expect(expired == .expired)
+        let selected = PickerOutcome.run(pick: { $0() }, valid: { true }, current: {
+            Issue.record("Must not probe after success"); return false
+        })
+        #expect(selected == .selected)
+    }
+
+    @Test func packageDirectoryCannotBeTheOnlyMatchOrHideSameNamedRegularFile() throws {
+        try withFiles { file, package, scope in
+            var preferences = Preferences()
+            preferences.scope = scope
+            for entries in [[package], [package, file]] {
+                let snapshot = Search(entries)
+                let results = snapshot.results(Query(text: "报价", kind: .file))
+                #expect(results.contains(package)) // Normal search still indexes packages as files.
+                var input = PickerInput()
+                let request = try input.start(edit: true)
+                let filtered = try #require(request.matches(in: snapshot, preferences: preferences))
+                let received = input.receive(filtered.entries, complete: filtered.complete, for: request)
+                #expect(received)
+                #expect(input.entries == entries.filter { $0 == file })
+                #expect(input.selection == (entries.contains(file) ? file : nil))
+            }
+        }
+    }
+
+    @Test func incompletePageNeverProvesAUniqueMatchAndSupersededRequestsStop() throws {
+        var input = PickerInput()
+        let old = try input.start(edit: true)
+        let edit = try input.start(edit: true)
+        #expect(old.matches(in: Search([a]), preferences: Preferences()) == nil)
+        try withFiles { file, _, scope in
+            var preferences = Preferences()
+            preferences.scope = scope
+            preferences.favorites = [file.path]
+            let missing = (1...150).map { Entry(path: file.path + "\($0)") }
+            let page = try #require(edit.matches(in: Search([file] + missing), preferences: preferences))
+            #expect(!page.complete)
+            #expect(page.entries == [file])
+            let accepted = input.receive(page.entries, complete: page.complete, for: edit)
+            #expect(accepted)
+            #expect(input.selection == nil)
+        }
+        input = try showing([a])
+        let refresh = try input.start()
+        let refreshed = input.receive([a], complete: false, for: refresh)
+        #expect(refreshed)
+        #expect(input.selection == nil)
+    }
+
+    @Test(arguments: [UInt16(125), UInt16(126)])
+    func heldArrowCannotSelectReplacementOrMoveAfterRefresh(code: UInt16) throws {
+        let replacement = Entry(path: a.path, modified: a.modified, device: a.device, inode: 99)
+        for replaced in [false, true] {
+            var input = try showing(code == 125 ? [a, b] : [b, a])
+            #expect(input.key(code) == .select)
+            #expect(input.selection == a)
+            let refresh = try input.start()
+            let kept = replaced ? replacement : a
+            let received = input.receive([b, kept, Entry(path: "/fixture/C")], for: refresh)
+            #expect(received)
+            #expect(input.key(code, repeating: true) == .consume)
+            #expect(input.selection == (replaced ? nil : a))
+            _ = input.key(code, up: true)
+            if replaced {
+                #expect(input.key(36) == .consume)
+                #expect(input.key(36, up: true) == .consume)
+            }
+            #expect(input.key(code) == .select)
+        }
+    }
+
+    @Test(arguments: [UInt16(125), UInt16(126)])
+    func arrowRepeatsNeedTheSameUninterruptedInitialPress(code: UInt16) throws {
+        var input = try showing([])
+        #expect(input.key(code) == .consume)
+        let refresh = try input.start()
+        #expect(input.key(code) == .consume)
+        let received = input.receive([a, b], for: refresh)
+        #expect(received)
+        #expect(input.key(code, repeating: true) == .consume)
+        #expect(input.selection == nil)
+        #expect(input.key(code) == .select)
+        #expect(input.selection == (code == 125 ? a : b))
+        #expect(input.key(code, repeating: true) == .select)
+        #expect(input.selection == (code == 125 ? b : a))
+        #expect(input.key(code, up: true) == .pass)
+        #expect(input.key(code, repeating: true) == .consume)
+        #expect(input.key(code) == .select)
+        #expect(input.key(code, marked: true) == .pass)
+        #expect(input.key(code, repeating: true) == .consume)
+    }
+
     @Test func emptyInputNeverListsFilesAndInvalidatesPriorRequests() throws {
         var input = try showing([a])
         let old = try input.start(" 报价 ", edit: true)
@@ -163,7 +354,7 @@ struct PickerPanelTests {
         #expect(input.begin("A", userEdit: true) == nil)
         #expect(input.selection == b)
         #expect(input.key(53) == .dismiss)
-        input.failed()
+        input.failed(.unconfirmed)
         #expect(input.key(126) == .select)
         #expect(input.selection == a)
     }
@@ -293,9 +484,12 @@ struct PickerPanelTests {
         let labels = view.subviews.compactMap { $0 as? NSTextField }
         let warning = try #require(labels.first { $0.stringValue.contains("勿拖到聊天框") })
         let status = try #require(labels.first { $0.cell?.wraps == true && !$0.isEditable })
-        status.stringValue = "未能确认原窗口已选中此文件，请核对文件或手动拖入「打开」窗口。 可选中下方路径手动复制，或按 Esc 返回原窗口。"
-        let required = try #require(status.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: status.bounds.width, height: 1000)))
-        #expect(required.height <= status.bounds.height)
+        for message in [PickerOutcome.Failure.unconfirmed.message(selection: a),
+                        PickerOutcome.Failure.invalidOriginal.message(selection: nil)] {
+            status.stringValue = message
+            let required = try #require(status.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: status.bounds.width, height: 1000)))
+            #expect(required.height <= status.bounds.height)
+        }
         #expect(status.frame.maxY <= warning.frame.minY)
         let paths = view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }
         let path = try #require(paths.first)

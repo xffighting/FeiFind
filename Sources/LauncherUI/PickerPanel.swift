@@ -2,22 +2,46 @@ import AppKit
 import Carbon.HIToolbox
 import FinderCore
 
+extension PickerOutcome.Failure {
+    func message(selection: Entry?) -> String {
+        if self == .unconfirmed, selection != nil {
+            return "未能确认原窗口已选中此文件。请核对文件，可手动拖入「打开」窗口或选中下方路径手动复制。按 Esc 返回原窗口。"
+        }
+        return "无法核验原文件或文件已不在搜索范围内。请重新搜索，或按 Esc 返回原窗口。"
+    }
+}
+
 /// Keep the identity and origin of a choice across overlapping refreshes, never its row.
 struct PickerInput {
-    fileprivate struct Choice {
+    fileprivate struct Choice: Sendable {
         let entry: Entry
         let explicit: Bool
     }
 
-    final class Request {
+    final class Request: Sendable {
         let query: Query
         let userEdit: Bool
         fileprivate let previous: Choice?
+        fileprivate let ticket = PickerTicket()
 
         fileprivate init(_ text: String, userEdit: Bool, previous: Choice?) {
             query = Query(text: text, kind: .file)
             self.userEdit = userEdit
             self.previous = previous
+        }
+
+        // Check only this picker's shortlist off the main thread. One extra hit
+        // distinguishes a complete result from a page that cannot prove uniqueness.
+        func matches(in snapshot: Search, preferences: Preferences) -> (entries: [Entry], complete: Bool)? {
+            guard ticket.active else { return nil }
+            let limit = 150
+            let hits = snapshot.results(query, preferences, limit: limit + 1, cancelled: { !self.ticket.active })
+            var entries: [Entry] = []
+            for hit in hits.prefix(limit) {
+                guard ticket.active else { return nil }
+                if FileScanner.validForPicker(hit, in: preferences.scope) { entries.append(hit) }
+            }
+            return ticket.active ? (entries, hits.count <= limit) : nil
         }
     }
 
@@ -32,16 +56,19 @@ struct PickerInput {
     var row: Int? { selection.flatMap { entries.firstIndex(of: $0) } }
     private var request: Request?
     private var armed: UInt16?
+    private var repeatingArrow: UInt16?
     private var heldReturns: Set<UInt16> = []
     var returnHeld: Bool { !heldReturns.isEmpty }
     private var firstClick: Entry?
     private var press: NSPoint?
 
     mutating func clearResults() {
+        request?.ticket.cancel()
         request = nil
         choice = nil
         entries = []
         armed = nil
+        repeatingArrow = nil
         firstClick = nil
         press = nil
         picking = false
@@ -57,26 +84,34 @@ struct PickerInput {
         return request
     }
 
-    mutating func receive(_ results: [Entry], for response: Request) -> Bool {
+    mutating func receive(_ results: [Entry], complete: Bool = true, for response: Request) -> Bool {
         guard response === request else { return false }
         request = nil
         entries = results
-        if response.userEdit, results.count == 1, let only = results.first {
+        let unique = complete && results.count == 1
+        if response.userEdit, unique, let only = results.first {
             choice = Choice(entry: only, explicit: false)
-        } else if let previous = response.previous, previous.explicit || results.count == 1,
+        } else if let previous = response.previous, previous.explicit || unique,
                   results.contains(previous.entry) {
             choice = previous
         }
         return true
     }
 
-    mutating func failed() { picking = false }
+    mutating func failed(_ reason: PickerOutcome.Failure) {
+        picking = false
+        if reason == .invalidOriginal, let selection {
+            choice = nil
+            entries.removeAll { $0 == selection }
+        }
+    }
 
     mutating func click(row: Int, double: Bool, at point: NSPoint? = nil) -> Action {
         let first = firstClick
         firstClick = nil
         press = nil
         armed = nil
+        repeatingArrow = nil
         guard !busy, entries.indices.contains(row) else { return .consume }
         let entry = entries[row]
         if double {
@@ -100,8 +135,7 @@ struct PickerInput {
         press = nil
         firstClick = nil
         guard validate(entry, scope) else {
-            choice = nil
-            entries.removeAll { $0 == entry }
+            failed(.invalidOriginal)
             return .invalid
         }
         dragging = true
@@ -112,6 +146,8 @@ struct PickerInput {
 
     mutating func key(_ code: UInt16, up: Bool = false, flags: NSEvent.ModifierFlags = [],
                       repeating: Bool = false, marked: Bool = false) -> Action {
+        let priorArrow = repeatingArrow
+        repeatingArrow = nil // rearmed only by an accepted arrow in this generation
         let pressing = press != nil
         press = nil
         firstClick = nil
@@ -141,7 +177,8 @@ struct PickerInput {
         guard !up else { return .pass }
         armed = nil
         guard !modified, Int(code) == kVK_UpArrow || Int(code) == kVK_DownArrow else { return .pass }
-        guard !entries.isEmpty else { return .consume }
+        guard !entries.isEmpty, !repeating || priorArrow == code else { return .consume }
+        repeatingArrow = code
         let down = Int(code) == kVK_DownArrow
         let next = (row ?? (down ? -1 : entries.count)) + (down ? 1 : -1)
         choice = Choice(entry: entries[min(entries.count - 1, max(0, next))], explicit: true)
@@ -200,12 +237,12 @@ private final class PickerTable: NSTableView {
     private let table = PickerTable()
     private let path = NSTextView(frame: .zero)
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let runner = QueryRunner()
+    private let searchQueue = DispatchQueue(label: "FeiFind.picker.search", qos: .userInitiated)
     private var input = PickerInput()
     private var snapshot: Search?
     private var preferences = Preferences()
     private var refreshPending = false
-    private var failure: String?
+    private var failure: PickerOutcome.Failure?
     private weak var dragSession: NSDraggingSession?
 
     override init() {
@@ -275,10 +312,10 @@ private final class PickerTable: NSTableView {
         request(userEdit: false)
     }
 
-    func failed(_ message: String) {
+    func failed(_ reason: PickerOutcome.Failure) {
         guard isVisible, snapshot != nil else { return }
-        input.failed()
-        failure = message
+        input.failed(reason)
+        failure = reason
         search.isEnabled = true
         guard focusSearch() else { dismiss(); return }
         if refreshPending { request(userEdit: false) } else { render() }
@@ -288,7 +325,6 @@ private final class PickerTable: NSTableView {
         guard snapshot != nil else { return } // The bridge may hide again while waiting for keyUp.
         snapshot = nil  // invalidate before orderOut, which can synchronously resign key
         dragSession = nil
-        runner.cancel()
         input.clearResults()
         failure = nil
         refreshPending = false
@@ -329,7 +365,7 @@ private final class PickerTable: NSTableView {
         switch input.drag(to: event.locationInWindow, in: preferences.scope) {
         case .idle: return
         case .invalid:
-            failure = "无法核验原文件或文件已不在搜索范围内。请重新搜索或手动选择。"
+            failure = .invalidOriginal
             render()
         case .file(let entry):
             let item = NSDraggingItem(pasteboardWriter: entry.url as NSURL)
@@ -359,14 +395,16 @@ private final class PickerTable: NSTableView {
     private func request(userEdit: Bool) {
         guard let snapshot else { return }
         refreshPending = false
-        runner.cancel()
         let pending = input.begin(search.stringValue, userEdit: userEdit)
         render()
         guard let pending else { return }
         if failure == nil { status.stringValue = "正在搜索…" }
-        runner.run(pending.query, in: snapshot, preferences: preferences) { [weak self] entries in
-            guard let self, self.input.receive(entries, for: pending) else { return }
-            self.render()
+        searchQueue.async { [weak self, preferences] in
+            guard let matches = pending.matches(in: snapshot, preferences: preferences) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.input.receive(matches.entries, complete: matches.complete, for: pending) else { return }
+                self.render()
+            }
         }
     }
 
@@ -405,14 +443,13 @@ private final class PickerTable: NSTableView {
         }
         status.textColor = failure == nil ? .secondaryLabelColor : .systemOrange
         if let failure {
-            let hint = selectedPath.isEmpty ? " 按 Esc 返回原窗口。" : " 可选中下方路径手动复制，或按 Esc 返回原窗口。"
-            status.stringValue = failure + hint
+            status.stringValue = failure.message(selection: input.selection)
         } else if input.picking { status.stringValue = "正在预选…  Esc 取消" }
         else if input.selection != nil { status.stringValue = "回车或双击只预选文件，不打开也不发送。  Esc 收起" }
         else if !input.entries.isEmpty { status.stringValue = "请先用 ↑ ↓ 或鼠标选定一个文件。  Esc 收起" }
         else if search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             status.stringValue = "输入文件名、拼音或路径片段。  Esc 收起"
-        } else { status.stringValue = "未找到匹配的文件。  Esc 收起" }
+        } else { status.stringValue = "暂无可选文件。请尝试更具体的文件名或路径。  Esc 收起" }
     }
 
     private func buildView() {

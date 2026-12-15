@@ -213,12 +213,36 @@ enum PickerHandoff {
         let scope = preferences.scope
         queue.async { [weak self] in
             let adapter = Self.adapter(id.host, ticket: ticket, timeout: .milliseconds(1500))
-            let selected = adapter.pick(entry.url, in: id) { FileScanner.validForPicker(entry, in: scope) }
+            let outcome = PickerOutcome.run(pick: { adapter.pick(entry.url, in: id, valid: $0) },
+                                            valid: { FileScanner.validForPicker(entry, in: scope) }) {
+                // The write adapter may have exhausted its budget. Probe only; never retry the write.
+                let probe = Self.adapter(id.host, ticket: ticket, timeout: .milliseconds(280))
+                return probe.detect() == id && probe.live()
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.work.finish(ticket), self.sessions.active == id else { return }
-                if selected || self.foreground()?.processIdentifier != id.host { self.dismiss(); return }
-                self.panel.failed("未能确认原窗口已选中此文件，请核对文件或手动拖入「打开」窗口。")
+                guard case .failed(let reason) = outcome, self.foreground()?.processIdentifier == id.host else {
+                    self.dismiss(); return
+                }
+                self.panel.failed(reason)
             }
         }
+    }
+}
+
+enum PickerOutcome: Equatable, Sendable {
+    enum Failure: Equatable, Sendable { case invalidOriginal, unconfirmed }
+    case selected, expired, failed(Failure)
+
+    static func run(pick: (() -> Bool) -> Bool, valid: @escaping () -> Bool, current: () -> Bool) -> Self {
+        // A later successful check cannot undo an earlier rejection of the original.
+        var rejected = false
+        let selected = pick {
+            if !valid() { rejected = true }
+            return !rejected
+        }
+        if selected && !rejected { return .selected }
+        guard current() else { return .expired }
+        return .failed(!rejected && valid() ? .unconfirmed : .invalidOriginal)
     }
 }
