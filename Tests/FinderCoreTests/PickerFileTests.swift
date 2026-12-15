@@ -52,6 +52,81 @@ final class PickerFileTests {
         #expect(try JSONDecoder().decode(Preferences.self, from: saved) == optedIn)
     }
 
+    @Test func disableStopsBeforeFailedSaveAndRetriesEvenWhenAlreadyOff() throws {
+        let storage = Storage(URL(fileURLWithPath: root, isDirectory: true))
+        var current = Preferences()
+        current.scope = scope
+        current.favorites = [root + "/报价.xlsx"]
+        current.pickerEnabled = true
+        try storage.save(current)
+
+        // Stand in for the bridge's pending ticket and the index update callback.
+        var ticketActive = true, probes = 0
+        var refresh: (() -> Void)? = { probes += 1 }
+        func apply(_ next: Preferences) {
+            current = next
+            if next.pickerEnabled != true { ticketActive = false; refresh = nil }
+        }
+        do {
+            try PickerSetting.setEnabled(false, current: current, apply: apply) { next in
+                #expect(current.pickerEnabled == false)
+                #expect(next == current)
+                #expect(!ticketActive)
+                #expect(refresh == nil)
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            Issue.record("The write failure must reach the menu")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileWriteOutOfSpace)
+        }
+        #expect(current.pickerEnabled == false)
+        refresh?()
+        #expect(probes == 0)
+        #expect(try storage.preferences().pickerEnabled == true)
+
+        try PickerSetting.setEnabled(false, current: current, apply: apply, save: storage.save)
+        let restored = try storage.preferences()
+        #expect(restored.pickerEnabled == false)
+        #expect(restored.scope == scope)
+        #expect(restored.favorites == [root + "/报价.xlsx"])
+    }
+
+    @Test func enableRequiresSuccessfulSaveBeforeStarting() throws {
+        var events: [String] = []
+        func apply(_ next: Preferences) {
+            #expect(next.pickerEnabled == true)
+            events.append("start")
+        }
+        #expect(throws: CocoaError.self) {
+            try PickerSetting.setEnabled(true, current: Preferences(), apply: apply) { _ in
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
+        #expect(events.isEmpty)
+        try PickerSetting.setEnabled(true, current: Preferences(), apply: apply) { next in
+            #expect(next.pickerEnabled == true)
+            events.append("save")
+        }
+        #expect(events == ["save", "start"])
+    }
+
+    @Test func failedDisableExplainsRestartRetryAndRevocation() {
+        let warning = PickerSetting.disableWarning
+        for text in ["本次已关闭", "未保存", "重启", "可能", PickerSetting.retryTitle, "系统设置 → 隐私与安全性 → 辅助功能", "撤销"] {
+            #expect(warning.contains(text))
+        }
+    }
+
+    @Test func searchHelpOnlyRecommendsRegisteredShortcuts() {
+        for key in ["⌥ 空格", "⌃⌥ 空格"] {
+            #expect(PickerSetting.searchHint(registered: true, keyName: key).contains(key))
+            let fallback = PickerSetting.searchHint(registered: false, keyName: key)
+            #expect(fallback.contains("菜单栏"))
+            #expect(fallback.contains("打开飞寻"))
+            #expect(!fallback.contains("空格"))
+        }
+    }
+
     @Test func fileSearchMatchesPinyinAndPathFragments() throws {
         let entry = try file("业务 资料/B/项目报价.xlsx")
         let engine = Search(FileScanner.scan(scope).entries)

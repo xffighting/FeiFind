@@ -10,6 +10,7 @@ import LauncherUI
     private let smoke: Smoke?
     private let runner = QueryRunner()
     private var picker: PickerBridge?
+    private var pickerDisablePending = false
     private var preferences = Preferences()
     private var query = Query()
     private var statusItem: NSStatusItem?
@@ -97,21 +98,24 @@ import LauncherUI
         launcher.setStatus(text)
     }
 
+    private func savePreferences(_ next: Preferences) throws {
+        try storage.save(next)
+        pickerDisablePending = false // Every successful write includes the picker setting.
+    }
+
     @discardableResult private func change(_ edit: (inout Preferences) -> Void) -> Bool {
         var next = preferences; edit(&next)
         guard next != preferences else { return true }
-        do { try storage.save(next) } catch {
+        do { try savePreferences(next) } catch {
             inform("未保存更改", "请检查飞寻数据目录的写入权限和剩余空间。")
             return false
         }
         let changedScope = preferences.scope != next.scope
-        let changedPicker = preferences.pickerEnabled != next.pickerEnabled
         preferences = next
         if changedScope {
             picker?.dismiss()
             runner.cancel(); lastHits = []; launcher.hide(); index.start(next.scope, rebuild: true)
         } else if launcher.isVisible { search() }
-        if changedPicker { configurePicker() }
         return true
     }
 
@@ -142,6 +146,7 @@ import LauncherUI
         add("收录系统与公共应用", #selector(toggleApps)).state = preferences.scope.applications ? .on : .off
         let enabled = preferences.pickerEnabled == true
         add("选文件时自动弹出（试用）", #selector(togglePicker)).state = enabled ? .on : .off
+        if pickerDisablePending { add(PickerSetting.retryTitle, #selector(retryPickerDisable)) }
         if enabled && !AXIsProcessTrusted() { add("等待辅助功能权限 · 查看说明…", #selector(pickerHelp)) }
         add("改用 \(otherKeyName)", #selector(changeKey))
         if !key.registered { add("重试注册 \(keyName)", #selector(retryKey)) }
@@ -185,8 +190,30 @@ import LauncherUI
         picker?.update(snapshot: index.snapshot, preferences: preferences)
     }
 
+    @discardableResult private func setPickerEnabled(_ enabled: Bool) -> Bool {
+        do {
+            try PickerSetting.setEnabled(enabled, current: preferences, apply: { next in
+                preferences = next
+                configurePicker()
+            }, save: savePreferences)
+            return true
+        } catch {
+            if enabled {
+                inform("未开启联动", "无法保存设置，请检查飞寻数据目录的写入权限和剩余空间。")
+            } else {
+                pickerDisablePending = true
+                inform("未保存关闭设置", PickerSetting.disableWarning)
+            }
+            return false
+        }
+    }
+
+    @objc private func retryPickerDisable() {
+        if pickerDisablePending { setPickerEnabled(false) }
+    }
+
     @objc private func togglePicker() {
-        if preferences.pickerEnabled == true { change { $0.pickerEnabled = false }; return }
+        if preferences.pickerEnabled == true { setPickerEnabled(false); return }
         let alert = NSAlert()
         alert.messageText = "在系统「打开」窗口中使用飞寻？"
         alert.informativeText = "普通搜索不需要辅助功能权限。此权限可让应用查看和操作其他应用的界面。开启后，飞寻检查前台窗口结构，在兼容的打开面板中尝试预选文件，不读取聊天记录或自动提交。\n\n选中变化可能通知对方应用。请核对后自行确认；无法预选时请手动拖入。可在菜单栏关闭联动，在系统设置中撤销权限。"
@@ -194,13 +221,14 @@ import LauncherUI
         alert.addButton(withTitle: "开启联动")
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertSecondButtonReturn,
-              change({ $0.pickerEnabled = true }), !AXIsProcessTrusted() else { return }
+              setPickerEnabled(true), !AXIsProcessTrusted() else { return }
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     }
 
+    private var searchHint: String { PickerSetting.searchHint(registered: key.registered, keyName: keyName) }
     @objc private func pickerHelp() {
-        inform("尚未获得辅助功能权限", "如需联动，请在系统设置 → 隐私与安全性 → 辅助功能中允许飞寻，必要时重新启动飞寻。否则可关闭联动，仍可按 \(keyName) 搜索，然后手动拖入「打开」窗口。")
+        inform("尚未获得辅助功能权限", "如需联动，请在系统设置 → 隐私与安全性 → 辅助功能中允许飞寻，必要时重新启动飞寻。否则可关闭联动，仍可\(searchHint)，然后手动拖入「打开」窗口。")
     }
     private var usedFallback = false
     private func registerShortcut(switchKey: Bool = false) {
@@ -249,7 +277,7 @@ import LauncherUI
     @objc private func rebuild() { index.start(preferences.scope, rebuild: true) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func help() {
-        inform("飞寻 · 本地文件搜索", "按 \(keyName) 唤出。可用文件名、路径片段、拼音或首字母，空格组合多个条件。默认搜索个人主目录，跳过隐藏项、资源库、缓存、链接和未下载文件。\n\n↑ ↓ 选择，回车打开，⌘ 回车定位，⌘ Y 预览，⌘ C 复制文件，⌥⌘ C 复制路径。右键收藏或共享，Esc 收起。\n\n不索引正文或保存搜索词。路径、收藏、打开记录与索引仅存于个人资源库的 Application Support/FeiFind。退出后停止监听。")
+        inform("飞寻 · 本地文件搜索", "\(searchHint)。可用文件名、路径片段、拼音或首字母，空格组合多个条件。默认搜索个人主目录，跳过隐藏项、资源库、缓存、链接和未下载文件。\n\n↑ ↓ 选择，回车打开，⌘ 回车定位，⌘ Y 预览，⌘ C 复制文件，⌥⌘ C 复制路径。右键收藏或共享，Esc 收起。\n\n不索引正文或保存搜索词。路径、收藏、打开记录与索引仅存于个人资源库的 Application Support/FeiFind。退出后停止监听。")
     }
     private func inform(_ title: String, _ text: String) {
         NSApp.activate(ignoringOtherApps: true)
