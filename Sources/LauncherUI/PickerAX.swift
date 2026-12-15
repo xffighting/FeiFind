@@ -105,8 +105,8 @@ struct PickerAX<IO: PickerIO> {
 
     // Follow structural containers only. Never read text fields, window titles,
     // row labels or sidebar items. A file browser can initially be empty.
-    private func browsers(_ panel: Element) -> [Element]? {
-        var result = [Element]()
+    private func browser(_ panel: Element) -> Element? {
+        var result: Element?
         var budget = 96
         func walk(_ node: Element, depth: Int, fileArea: Bool) -> Bool {
             budget -= 1
@@ -117,20 +117,22 @@ struct PickerAX<IO: PickerIO> {
                    "AXList", "AXGrid", "AXLayoutArea", "AXUnknown"].contains(kind) else { return true }
             let id = identifier(node).lowercased()
             if id.contains("sidebar") || io.read(node, "AXSubrole") as? String == "AXSourceList" { return true }
-            let area = fileArea || kind == "AXBrowser" || id.contains("file") || id.contains("iconview")
+            // Neither a split-view position nor a substring (e.g. "profile")
+            // identifies a file view. Reject multiple plausible views up front.
+            let area = fileArea || kind == "AXBrowser" ||
+                ["files", "filelist", "file-list", "filebrowser", "file-browser", "fileview", "file-view", "iconview"].contains(id)
             if ["AXOutline", "AXTable", "AXList", "AXGrid"].contains(kind) {
-                if area { result.append(node) }
+                if area {
+                    guard result == nil else { return false }
+                    result = node
+                }
                 return true
             }
-            let nodes = children(node)
-            for (index, child) in nodes.enumerated() {
-                let content = kind == "AXSplitGroup" && index > 0 && index == nodes.count - 1
-                if !walk(child, depth: depth + 1, fileArea: area || content) { return false }
-            }
+            for child in children(node) where !walk(child, depth: depth + 1, fileArea: area) { return false }
             return true
         }
         for child in children(panel) where !walk(child, depth: 1, fileArea: false) { return nil }
-        return result.isEmpty ? nil : result
+        return result
     }
 
     func detect() -> ID? {
@@ -140,9 +142,9 @@ struct PickerAX<IO: PickerIO> {
               let cancel = io.read(id.panel, "AXCancelButton") as? Element, role(cancel) == "AXButton", button != cancel,
               let action = io.read(button, "AXTitle") as? String,
               PickerPolicy.admits(role: role(id.panel), identifier: identifier(id.panel), action: action,
-                                  browser: browsers(id.panel) != nil, nested: false,
+                                  browser: browser(id.panel) != nil, nested: false,
                                   directoriesOnly: io.read(id.panel, "AXCanChooseFiles") as? Bool == false),
-              live(), focused() == id else { return nil }
+              focused() == id, live() else { return nil }
         return id
     }
 
@@ -153,15 +155,22 @@ struct PickerAX<IO: PickerIO> {
         return url
     }
 
-    private func rowURL(_ row: Element) -> URL? {
+    private enum Evidence: Equatable { case absent, local(URL), invalid }
+
+    private func rowURL(_ row: Element) -> Evidence {
         // An URL may be on the row, the name cell, or both. None may disagree.
         var result: URL?
         for node in [row] + children(row) {
             guard let raw = io.read(node, "AXURL") else { continue }
-            guard let url = localURL(raw), result == nil || result == url else { return nil }
+            guard let url = localURL(raw), result == nil || result == url else { return .invalid }
             result = url
         }
-        return result
+        return result.map(Evidence.local) ?? .absent
+    }
+
+    private func selectable(_ row: Element) -> Bool {
+        ["AXRow", "AXCell", "AXImage", "AXButton", "AXGroup"].contains(role(row)) &&
+            io.read(row, "AXEnabled") as? Bool == true
     }
 
     private struct Match: Equatable {
@@ -171,13 +180,15 @@ struct PickerAX<IO: PickerIO> {
     }
 
     private func match(_ target: URL, _ panel: Element) -> Match? {
-        guard let lists = browsers(panel), lists.count == 1, let list = lists.first else { return nil }
+        guard let list = browser(panel) else { return nil }
         var match: Match?
         let rows = io.read(list, "AXRows") as? [Element]
         let selection = rows == nil ? "AXSelectedChildren" : "AXSelectedRows"
-        for row in rows ?? children(list) where rowURL(row) == target {
-            guard match == nil, ["AXRow", "AXCell", "AXImage", "AXButton", "AXGroup"].contains(role(row)),
-                  io.read(row, "AXEnabled") as? Bool == true,
+        for row in rows ?? children(list) {
+            let evidence = rowURL(row)
+            guard evidence != .invalid else { return nil }
+            guard evidence == .local(target) else { continue }
+            guard match == nil, selectable(row),
                   io.read(list, selection) as? [Element] != nil, io.writable(list, selection) else { return nil }
             match = Match(list: list, row: row, selection: selection)
         }
@@ -186,36 +197,44 @@ struct PickerAX<IO: PickerIO> {
 
     func pick(_ target: URL, in id: ID, valid: () -> Bool) -> Bool {
         var found: Match?
-        var originalDirectory: URL?
-        var fileDirectory: URL?
+        var originalDirectory = Evidence.absent
+        var fileDirectory = Evidence.absent
         func current() -> Bool { detect() == id && live() }
-        func directory() -> URL? {
-            guard let document = io.read(id.panel, "AXDocument") as? String,
-                  let url = localURL(document), url.hasDirectoryPath else { return nil }
-            return url
+        func directory() -> Evidence {
+            guard let document = io.read(id.panel, "AXDocument") else { return .absent }
+            guard document is String, let url = localURL(document), url.hasDirectoryPath else { return .invalid }
+            return .local(url)
         }
         return PickerHandoff.run(target, current: current, valid: valid, locate: { url in
             let parent = url.deletingLastPathComponent()
             fileDirectory = directory()
-            if let dir = fileDirectory, dir != parent {
+            guard fileDirectory != .invalid else { return .unavailable }
+            if case .local(let dir) = fileDirectory, dir != parent {
                 guard io.writable(id.panel, "AXDocument") else { return .unavailable }
-                originalDirectory = dir
+                originalDirectory = fileDirectory
                 return .navigate(parent)
             }
             found = match(url, id.panel)
             return found == nil ? .unavailable : .file(url)
         }, navigate: { dir in
-            guard valid(), current(), io.writable(id.panel, "AXDocument"), directory() == originalDirectory, live(),
+            guard valid(), current(), io.writable(id.panel, "AXDocument"),
+                  directory() == originalDirectory, focused() == id, live(),
                   io.set(id.panel, "AXDocument", dir.absoluteString) else { return false }
-            return directory() == dir
+            return directory() == .local(dir)
         }, select: { url in
+            // A full scan can outlive the first match. Recheck both the file
+            // and the exact row just before writing; AX is not transactional.
             guard let found, valid(), current(), match(url, id.panel) == found,
+                  valid(), selectable(found.row), rowURL(found.row) == .local(url),
                   directory() == fileDirectory, focused() == id, live() else { return false }
             return io.set(found.list, found.selection, [found.row])
         }, readback: {
-            guard let found, match(target, id.panel) == found, directory() == fileDirectory,
-                  children(found.list, found.selection) == [found.row] else { return [] }
-            return [target]
+            guard let found, match(target, id.panel) == found else { return [] }
+            let selected = children(found.list, found.selection)
+            guard selected == [found.row], let row = selected.first, selectable(row),
+                  case .local(let actual) = rowURL(row), actual == target, directory() == fileDirectory,
+                  children(found.list, found.selection) == selected, live() else { return [] }
+            return [actual]
         })
     }
 }

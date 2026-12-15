@@ -165,6 +165,36 @@ struct PickerBridgeTests {
         #expect(adapter.detect() == nil)
     }
 
+    @Test func navigationNeedsOnePositivelyIdentifiedFileBrowserEvenWhenEmpty() {
+        for kind in ["two", "split", "profile", "empty"] {
+            let tree = PanelFixture()
+            tree.values[1]?["AXDocument"] = "file:///private/tmp/A/"
+            tree.writable.insert("AXDocument")
+            tree.values[4]?["AXRows"] = [Int]()
+            if kind == "two" {
+                tree.values[1]?["AXChildren"] = [2, 3, 4, 7]
+                tree.values[7] = ["AXRole": "AXTable", "AXIdentifier": "files"]
+            } else if kind == "split" {
+                tree.values[1]?["AXChildren"] = [2, 3, 7]
+                tree.values[7] = ["AXRole": "AXSplitGroup", "AXChildren": [8, 4]]
+                tree.values[8] = ["AXRole": "AXOutline", "AXSubrole": "AXSourceList"]
+                tree.values[4]?["AXIdentifier"] = nil
+            } else if kind == "profile" { tree.values[4]?["AXIdentifier"] = "profile" }
+            let adapter = PickerAX(io: tree, host: 21, live: { true })
+            #expect((adapter.detect() != nil) == (kind == "empty"), "browser: \(kind)")
+            #expect(!adapter.pick(target, in: .init(host: 21, parent: 1, panel: 1), valid: { true }))
+            #expect(tree.writes == (kind == "empty" ? ["AXDocument"] : []), "browser: \(kind)")
+        }
+    }
+
+    @Test func failedFinalProbeCannotPresentAPanel() {
+        let tree = PanelFixture()
+        var reads = 0
+        tree.onRead = { node, key in if node == 1 && key == "AXSheets" { reads += 1 } }
+        let adapter = PickerAX(io: tree, host: 21, live: { reads < 3 })
+        #expect(adapter.detect() == nil)
+    }
+
     @Test func attachedSheetMustBelongToTheOriginalFocusedWindow() {
         let tree = PanelFixture()
         tree.values[0]?["AXFocusedWindow"] = 9
@@ -233,6 +263,91 @@ struct PickerBridgeTests {
         }
     }
 
+    @Test func conflictingOrNonlocalEvidenceCannotHideBehindAGoodMatch() {
+        for kind in ["cell", "remoteDirectory", "malformedDirectory"] {
+            let tree = PanelFixture()
+            tree.values[5]?["AXURL"] = target
+            if kind == "cell" {
+                tree.values[4]?["AXRows"] = [5, 6]
+                tree.values[6] = ["AXRole": "AXRow", "AXURL": target, "AXChildren": [7]]
+                tree.values[7] = ["AXURL": "file:///private/tmp/other"]
+            } else {
+                tree.values[1]?["AXDocument"] = kind == "remoteDirectory" ? "file://remote/B/" : "?"
+            }
+            let adapter = PickerAX(io: tree, host: 21, live: { true })
+            #expect(!adapter.pick(target, in: .init(host: 21, parent: 1, panel: 1), valid: { true }))
+            #expect(tree.writes.isEmpty, "conflict: \(kind)")
+        }
+    }
+
+    @Test func changesWhileScanningLaterRowsCannotAuthorizeAWrite() {
+        for change in ["url", "disabled", "replaced"] {
+            let tree = PanelFixture()
+            tree.values[4]?["AXRows"] = [5, 6]
+            tree.values[5]?["AXURL"] = target
+            tree.values[6] = ["AXRole": "AXRow", "AXURL": "file:///private/tmp/other"]
+            var scans = 0, valid = true
+            tree.onRead = { node, key in
+                guard node == 6, key == "AXURL" else { return }
+                scans += 1
+                guard scans == 2 else { return }
+                if change == "url" { tree.values[5]?["AXURL"] = "file:///private/tmp/new" }
+                if change == "disabled" { tree.values[5]?["AXEnabled"] = false }
+                if change == "replaced" { valid = false }
+            }
+            defer { tree.onRead = nil }
+            let adapter = PickerAX(io: tree, host: 21, live: { true })
+            #expect(!adapter.pick(target, in: .init(host: 21, parent: 1, panel: 1), valid: { valid }))
+            #expect(scans >= 2)
+            #expect(tree.writes.isEmpty, "changed during scan: \(change)")
+        }
+    }
+
+    @Test func readbackMustResolveTheSelectedObjectNotJustCompareItsIdentity() {
+        for selection in ["AXSelectedRows", "AXSelectedChildren"] {
+            for change in ["url", "disabled", "directory", "none"] {
+                let tree = PanelFixture()
+                tree.values[5]?["AXURL"] = target
+                if selection == "AXSelectedChildren" {
+                    tree.values[4]?["AXRows"] = nil
+                    tree.values[4]?["AXChildren"] = [5]
+                    tree.values[4]?[selection] = [Int]()
+                    tree.writable = [selection]
+                }
+                var reads = 0
+                tree.onRead = { node, key in
+                    guard node == 4, key == selection, !tree.writes.isEmpty else { return }
+                    reads += 1
+                    guard reads == 2 else { return }
+                    if change == "url" { tree.values[5]?["AXURL"] = "file:///private/tmp/new" }
+                    if change == "disabled" { tree.values[5]?["AXEnabled"] = false }
+                    if change == "directory" { tree.values[1]?["AXDocument"] = "file:///private/tmp/C/" }
+                }
+                defer { tree.onRead = nil }
+                let adapter = PickerAX(io: tree, host: 21, live: { true })
+                let ok = adapter.pick(target, in: .init(host: 21, parent: 1, panel: 1), valid: { true })
+                #expect(ok == (change == "none"), "\(selection) changed: \(change)")
+                #expect(tree.writes == [selection])
+            }
+        }
+    }
+
+    @Test func focusLostReadingOriginalDirectoryPreventsNavigation() {
+        let tree = PanelFixture()
+        tree.values[1]?["AXDocument"] = "file:///private/tmp/A/"
+        tree.writable.insert("AXDocument")
+        var reads = 0
+        tree.onRead = { node, key in
+            guard node == 1, key == "AXDocument" else { return }
+            reads += 1
+            if reads == 2 { tree.values[0]?["AXFocusedWindow"] = 9 }
+        }
+        defer { tree.onRead = nil }
+        let adapter = PickerAX(io: tree, host: 21, live: { true })
+        #expect(!adapter.pick(target, in: .init(host: 21, parent: 1, panel: 1), valid: { true }))
+        #expect(tree.writes.isEmpty)
+    }
+
     @Test func rowReplacedDuringLastValidationCannotReceiveSelection() {
         let tree = PanelFixture()
         tree.values[5]?["AXURL"] = target
@@ -296,8 +411,12 @@ private final class PanelFixture: PickerIO {
     var writes: [String] = []
     var onNavigate: (() -> Void)?
     var onSelect: (() -> Void)?
+    var onRead: ((Int, String) -> Void)?
     func application(_ pid: pid_t) -> Int { 0 }
-    func read(_ element: Int, _ key: String) -> Any? { values[element]?[key] }
+    func read(_ element: Int, _ key: String) -> Any? {
+        onRead?(element, key)
+        return values[element]?[key]
+    }
     func writable(_ element: Int, _ key: String) -> Bool { writable.contains(key) }
     func set(_ element: Int, _ key: String, _ value: Any) -> Bool {
         writes.append(key)
