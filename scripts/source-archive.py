@@ -18,6 +18,9 @@ ALLOWED = REQUIRED | {
     ".gitignore", ".github/workflows/ci.yml",
     "README.md", "README.en.md", "ROADMAP.md", "CHANGELOG.md",
     "docs/RELEASING.md", "docs/images/icon.png", "docs/images/search.png",
+    "docs/superpowers/specs/2026-12-15-file-picker-design.md",
+    "docs/superpowers/plans/2026-12-15-file-picker.md",
+    "scripts/picker-host.swift",
     "scripts/icon.swift", "scripts/package.sh", "scripts/test.sh",
     "scripts/check-app.sh", "scripts/check-release.sh", "scripts/source-archive.py",
 }

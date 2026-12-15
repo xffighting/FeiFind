@@ -8,7 +8,7 @@
 
 You remember the spreadsheet was called 项目报价 (project quote), but not where you saved it. Press `Option Space` and type `xmbj`, the initials of *xiàng mù bào jià*. Select **项目报价.xlsx** and press `⌘ Return` to reveal it in Finder.
 
-FeiFind builds its own local index, independent of Spotlight. It searches names and paths, not document contents. No account, subscription, Full Disk Access or Accessibility permission is required. Grant folder access as needed. Only 共享… (Share) opens the macOS share picker. FeiFind is a standalone menu bar app, unaffiliated with Listary or Oil Find.
+FeiFind builds its own local index, independent of Spotlight. It searches names and paths, not document contents. Normal search requires no account, subscription, Full Disk Access or Accessibility permission. Grant folder access as needed. Only 共享… (Share) opens the macOS share picker. FeiFind is a standalone menu bar app, unaffiliated with Listary or Oil Find.
 
 <p align="center"><img src="docs/images/search.png" width="760" alt="Six real matches for xmbj in a fictional collection. The favorited spreadsheet 项目报价.xlsx is first."></p>
 
@@ -50,6 +50,17 @@ Space-separated terms must all match, in any order. Pinyin applies to the item's
 
 Drag a result into an app that accepts files, or right-click to manage favorites or share. Check the name and parent folder before sharing.
 
+## Find a file in an Open panel (1.1.0 trial, off by default)
+
+The stable 1.0.0 download above does not include this feature. Quit and keep the old app separately. Both versions share settings, so back them up privately first. **Cross-process preselection and WeChat compatibility are unverified.** Start with synthetic files in the [isolated test host](docs/RELEASING.md#picker-trial).
+
+1. Choose 选文件时自动弹出（试用） in the menu bar. Accessibility allows reading and controlling other apps’ interfaces. FeiFind uses it to check the frontmost window structure, buttons, file list and selection, and to try to navigate and preselect. Read the explanation and decide whether to grant access. Normal search still works without it.
+2. When a compatible system Open panel appears, check the app label and focus in FeiFind before typing `xmbj` for 项目报价.xlsx. Check the path and modification time. Press Return for a single fresh match. For multiple matches, use the arrow keys or click before Return, or double-click a result. Escape dismisses this search only.
+3. **Return in the picker requests preselection only. Return in the regular launcher still opens files.** FeiFind does not click Open or send anything. The other app may be notified as soon as the selection changes. Verify the original panel yourself before confirming.
+4. Save panels and custom pickers are unsupported. Directory switching, file URLs or writable selection may be unavailable. Recognition also depends on the panel, view, file type and directory size. Check the original panel even after failure: its state may have changed. Manually drag into the Open panel (not a chat), or copy the path with `⌥⌘ C` in normal search. The picker never changes the clipboard automatically.
+
+Toggle the menu item off to stop. Separately revoke access in System Settings → Privacy & Security → Accessibility if desired. To [roll back](docs/RELEASING.md), quit the trial and launch the preserved stable version without merging app bundles.
+
 ## Missing a file?
 
 1. **Check the query and filters.** Clear the filters and try a short, exact fragment. There is no typo correction or full-text search. Updates can take a moment. If the panel says 未监听 (not watching) or a new file stays missing, choose 重新扫描并重建索引 (Rescan and rebuild) in the menu bar.
@@ -59,7 +70,7 @@ Drag a result into an app that accepts files, or right-click to manage favorites
 ## What stays on your Mac?
 
 - The index uses metadata such as names, paths, types, modification times and file identities. Search works offline. FeiFind doesn't upload the index, save queries, monitor the clipboard or change Spotlight settings. Opening, previewing, dragging or sharing a file lets macOS or the receiving app handle it.
-- `~/Library/Application Support/FeiFind` has **no additional encryption**. Directory permissions are `0700`; data files use `0600`. `index.v1` is a rebuildable cache. `preferences.json` stores scope, exclusions, hotkey choice, favorites and up to 500 paths opened through FeiFind with counts and timestamps. Clearing recent opens leaves favorites and files intact.
+- `~/Library/Application Support/FeiFind` has **no additional encryption**. Directory permissions are `0700`; data files use `0600`. `index.v1` is a rebuildable cache. `preferences.json` stores scope, exclusions, hotkey choice, picker opt-in, favorites and up to 500 paths opened through FeiFind with counts and timestamps. Preselection does not count as an open. Clearing recent opens leaves favorites and files intact.
 - A damaged cache triggers a rebuild. If FeiFind cannot read its settings, it stops rather than ignoring your exclusions. Make a private backup before checking permissions or restoring known-good settings. Never post this directory in an issue.
 
 **Uninstall:** Choose 退出飞寻 (Quit) in the menu bar, then move the app to the Trash. To also remove its data, press `⇧⌘ G` in Finder, enter `~/Library/Application Support/FeiFind` and verify the location. Remove only that directory, not its parent or any search folders.
@@ -71,7 +82,7 @@ Use an Apple Silicon Mac with a Swift 6 toolchain that includes Swift Testing an
 ```bash
 bash scripts/test.sh
 bash scripts/package.sh
-bash scripts/check-release.sh v1.0.0
+bash scripts/check-release.sh v1.1.0
 ```
 
 The app and ZIP appear in `dist/`. The script refuses to overwrite existing outputs. A locally rebuilt ZIP may have a different checksum. FeiFind uses semantic versioning, automated checks and manual releases. See the [changelog](CHANGELOG.md) and [release and rollback guide](docs/RELEASING.md).

@@ -6,7 +6,7 @@
 
 **Architecture:** Keep the normal launcher unchanged. Bind an independent nonactivating AppKit panel and query runner to a fresh, foreground-only Accessibility session. Verify a regular file and the original panel on both sides of a single selection, with no submit operation in the adapter.
 
-**Tech Stack:** macOS 14+, SwiftPM, AppKit, ApplicationServices, Darwin, XCTest and the existing packaging scripts.
+**Tech Stack:** macOS 14+, SwiftPM, AppKit, ApplicationServices, Darwin, Swift Testing and the existing packaging scripts.
 
 ---
 
@@ -14,9 +14,9 @@ File map: `Sources/FinderCore/{Scanner,Search}.swift` owns eligibility and prefe
 
 ### 1. Preferences and file identity
 
-- [ ] In PickerFileTests encode a preferences fixture with exclusions, favorites and a visit but no picker field; expect `XCTAssertNotEqual(try JSONDecoder().decode(Preferences.self, from: data).pickerEnabled, true)`. Scan a private fixture and compare `FileScanner.validForPicker(entry, in: scope)` before and after changing its mtime. Test deletion, replacement, package and link rejection plus `xmbj` matching `项目报价.xlsx` in a path with spaces.
-- [ ] Run `swift test --filter PickerFileTests`; confirm missing opt-in or stale-file rejection before enabling the new behavior.
-- [ ] Add `public var pickerEnabled: Bool?` and share the existing descriptor-relative validation. Only for picker requests require:
+- [x] In PickerFileTests decode a preferences fixture with exclusions, favorites and a visit but no picker field; expect `#expect(prefs.pickerEnabled != true)`. Scan a private fixture and compare `FileScanner.validForPicker(entry, in: scope)` before and after changing its mtime. Test deletion, replacement, package and link rejection plus `xmbj` matching `项目报价.xlsx` in a path with spaces.
+- [x] Run `bash scripts/test.sh --filter PickerFileTests`; check opt-in and stale-file rejection.
+- [x] Add `public var pickerEnabled: Bool?` and share the existing descriptor-relative validation. Only for picker requests require a single link and a non-alias in addition to:
 
 ```swift
 let t = info.st_mtimespec
@@ -24,41 +24,47 @@ let modified = Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_nsec) 
 return entry.kind == .file && (info.st_mode & S_IFMT) == S_IFREG && entry.modified == modified
 ```
 
-- [ ] Repeat the filtered test; expect no failures. Commit `feat(picker): validate original regular files`.
+- [x] Repeat the filtered test; expect no failures. Commit `feat(picker): validate original regular files`.
 
 ### 2. Nonactivating search
 
-- [ ] In PickerPanelTests assert no submit for marked text, repeats, pending results, stale responses and multiple unselected rows. After a deliberate choice, reorder results and expect the same `Entry`; change inode or mtime and expect no selection. Run `swift test --filter PickerPanelTests` and confirm the selection guard is missing.
-- [ ] Build a `.nonactivatingPanel` with `canBecomeKey` true, host label, editable search, path, date, and status. Use `Query(text: text, kind: .file)` in a dedicated runner. Clear on empty input and cancellation. Bind a fresh request to the text generation and use this rule only on its current response:
+- [x] In PickerPanelTests assert no submit for marked text, repeats, pending results, stale responses and multiple unselected rows. After a deliberate choice, reorder results and expect the same `Entry`; change inode or mtime and expect no selection. Run `bash scripts/test.sh --filter PickerPanelTests`.
+- [x] Build a `.nonactivatingPanel` with `canBecomeKey` true, host label, editable search, path, date, and status. Use `Query(text: text, kind: .file)` in a dedicated runner. Clear on empty input and cancellation. Bind a fresh request to the text generation and use this rule only on its current response:
 
 ```swift
-let retained = previous.flatMap { entries.contains($0) ? $0 : nil }
-let selected = userEdit && entries.count == 1 ? entries.first : retained
+if userEdit, entries.count == 1, let only = entries.first {
+    choice = Choice(entry: only, explicit: false)
+} else if let previous, previous.explicit || entries.count == 1, entries.contains(previous.entry) {
+    choice = previous
+}
 ```
 
-- [ ] Route mouse and unmodified Return to one preselect callback. Do not dismiss on a held Return; wait for key release. Escape cancels only this search. Provide explicit manual recovery, never automatic paste or an open action. Repeat the filtered test; expect no failures. Commit `feat(picker): isolate search and selection input`.
+- [x] Route mouse and unmodified Return to one preselect callback. Do not dismiss on a held Return; wait for key release. Escape cancels only this search. Provide explicit manual recovery, never automatic paste or an open action. Repeat the filtered test; expect no failures. Commit `feat(picker): isolate search and selection input`.
 
 ### 3. Session and native handoff
 
-- [ ] Add PickerBridgeTests with a synthetic open panel, a save panel, a second parent, loss of permission and a readback mismatch. Assert `XCTAssertFalse(result)` and zero writes on a changed parent; assert one directory navigation, one selection and no completion on a successful A-to-B transaction. Run `swift test --filter PickerBridgeTests` and verify the missing guards.
-- [ ] Require enabled, trusted, non-self foreground host; identify a focused open panel/sheet, its parent and file browser. Reject known directory-only, save and nested confirmation UI. Probe on a serial queue with per-call and total bounds. Remember dismissed panel identity without retaining queries. Revoke pending work on focus, scope or permission change.
-- [ ] Restrict AX writes to verified directory navigation and file selection. Read back a unique original file, not a button state. Test the transaction with closures for `current`, `valid`, `select` and `readback`:
+- [x] Add PickerBridgeTests with a synthetic open panel, a save panel, a second parent, loss of permission and a readback mismatch. Assert `#expect(!result)` and zero writes on a changed parent; assert one directory navigation, one selection and no completion on a successful A-to-B transaction. Run `bash scripts/test.sh --filter PickerBridgeTests`.
+- [x] Require enabled, trusted, non-self foreground host; identify a focused open panel/sheet, its parent and file browser. Reject known directory-only, save and nested confirmation UI. Probe on a serial queue with per-call and total bounds. Remember dismissed panel identity without retaining queries. Revoke pending work on focus, scope or permission change.
+- [x] Restrict AX writes to verified directory navigation and file selection. Read back a unique original file, not a button state. Test the transaction with closures for `current`, `valid`, `select` and `readback`:
 
 ```swift
 guard current(), valid(), select(), current(), valid() else { return false }
 return readback() == [entry.url] && current() && valid()
 ```
 
-- [ ] Connect the opt-in via `preferences.pickerEnabled == true`, request access only after a separate explanation, check `AXIsProcessTrusted()` again, stop on shutdown. Run `swift test --filter PickerBridgeTests` and `bash scripts/test.sh`; expect no failures. Commit `feat(picker): bind preselection to the open panel`.
+- [x] Connect the opt-in via `preferences.pickerEnabled == true`, request access only after a separate explanation, check `AXIsProcessTrusted()` again, stop on shutdown. Run `bash scripts/test.sh --filter PickerBridgeTests` and `bash scripts/test.sh`; expect no failures. Commit `feat(picker): bind preselection to the open panel`.
 
 ### 4. Isolated native fixture
 
-- [ ] Create `scripts/picker-host.swift` with a private A/B fixture, expected `项目报价.xlsx`, and a negative save case. Require `panel.urls == [target] && panel.isVisible` before calling `panel.cancel(nil)`; the completion must not be `.OK`. Never submit, touch an account or fetch user files.
-- [ ] Run `swift scripts/picker-host.swift --self-test` for presentation and cancellation. Separately test same-directory and cross-directory selection with an explicitly authorized trial; record missing permission or unreadable state as unverified, not pass. Commit `test(picker): isolate native panel acceptance`.
+- [x] Create `scripts/picker-host.swift` with a private A/B fixture, expected `项目报价.xlsx`, and a negative save case. Require `panel.urls == [target] && panel.isVisible` for selection success before cancellation; the completion must not be `.OK`. Never submit, touch an account or fetch user files.
+- [x] Run `swift scripts/picker-host.swift --self-test` for presentation and cancellation only. Commit `test(picker): isolate native panel acceptance`.
+- [ ] Separately test same-directory and cross-directory selection and the negative save case with an explicitly authorized trial; record missing permission or unreadable state as unverified, not pass.
 
 ### 5. Trial and review
 
-- [ ] Set version `1.1.0`, build `2`; add only the two dated design and plan paths and `scripts/picker-host.swift` to `ALLOWED`. Document opt-in, unsupported applications, manual alternatives, selection callbacks, cancellation and rollback in both languages. Run `bash scripts/package.sh --check-only` and check for a successful smoke test. Commit `docs(picker): prepare 1.1.0 trial`.
+- [x] Set version `1.1.0`, build `2`; add only the two dated design and plan paths and `scripts/picker-host.swift` to `ALLOWED`. Document opt-in, unsupported applications, manual alternatives, selection callbacks, cancellation and rollback in both languages. Commit `docs(picker): prepare 1.1.0 trial`.
+- [x] Check the package locally with the documented isolated shortcut after both standard shortcuts reported conflicts. This does not verify standard shortcut availability.
+- [ ] Run `bash scripts/package.sh --check-only` with normal shortcuts in a clean environment.
 - [ ] Review conformance then quality independently for dialog/privacy, UI and test coverage. Reproduce findings with failing regressions, fix, rerun and request re-review. Check `git diff --check 158d883..HEAD` and the full public diff for private data.
-- [ ] Run `bash scripts/test.sh`, `bash scripts/package.sh`, `bash scripts/check-app.sh dist/飞寻.app`, `bash scripts/check-release.sh v1.1.0` and `python3 scripts/source-archive.py HEAD dist/FeiFind-source.zip` with fresh outputs. Verify both checksums and report the limits of isolated recovery.
+- [ ] Run `bash scripts/test.sh`, `bash scripts/package.sh`, `bash scripts/check-app.sh dist/飞寻.app`, `bash scripts/check-release.sh v1.1.0` and `python3 scripts/source-archive.py HEAD dist/source` with fresh outputs. Verify both checksums and report the limits of isolated recovery.
 - [ ] After approval push only `HEAD:refs/heads/feature/file-picker` to the verified public origin, create a PR to `main`, compare remote and local HEAD and read CI. No merge, tag, release, installation, permission change or live message.
