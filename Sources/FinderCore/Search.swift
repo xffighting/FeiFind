@@ -4,6 +4,8 @@ import Darwin
 public struct Preferences: Codable, Equatable, Sendable {
     public var scope = Scope()
     public var alternateKey = false
+    /// Only an explicit true enables the picker; older preferences omit this key.
+    public var pickerEnabled: Bool?
     public var favorites: Set<String> = []
     public struct Visit: Codable, Equatable, Sendable {
         let count: Int

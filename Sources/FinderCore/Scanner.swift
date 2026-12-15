@@ -27,9 +27,7 @@ public enum FileScanner {
                 guard let info = try metadata(parent, name) else { return }
                 let kind = kindOf(name, info)
                 if (!isRoot || kind != .folder) && (!appsOnly || kind == .app) {
-                    let stamp = info.st_mtimespec
-                    let modified = Date(timeIntervalSince1970: Double(stamp.tv_sec) + Double(stamp.tv_nsec) / 1e9)
-                    result.entries.append(Entry(path: path, kind: kind, modified: modified,
+                    result.entries.append(Entry(path: path, kind: kind, modified: modificationDate(info),
                                                 device: info.st_dev, inode: info.st_ino))
                     if result.entries.count.isMultiple(of: 512) { progress?(result.entries.count) }
                 }
@@ -93,12 +91,45 @@ public enum FileScanner {
     }
 
     public static func valid(_ entry: Entry, in scope: Scope) -> Bool {
+        validate(entry, in: scope, forPicker: false)
+    }
+
+    /// Preselection requires the same regular file and modification time, with no aliases or extra links.
+    public static func validForPicker(_ entry: Entry, in scope: Scope) -> Bool {
+        entry.kind == .file && validate(entry, in: scope, forPicker: true)
+    }
+
+    private static func validate(_ entry: Entry, in scope: Scope, forPicker: Bool) -> Bool {
         let policy = Policy(scope)
         guard policy.allows(entry.path), !policy.appsOnly(entry.path) || entry.kind == .app,
               let item = try? policy.locate(components(entry.path), resolveNames: true) else { return false }
         defer { close(item.parent) }
-        guard item.path == entry.path, let info = try? metadata(item.parent, item.name) else { return false }
-        return entry.device == info.st_dev && entry.inode == info.st_ino && entry.kind == kindOf(item.name, info)
+        guard item.path == entry.path, let info = try? metadata(item.parent, item.name),
+              entry.device == info.st_dev, entry.inode == info.st_ino,
+              entry.kind == kindOf(item.name, info) else { return false }
+        guard forPicker else { return true }
+        // Some packages are indexed as .file even though they are directories.
+        return info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1 && entry.modified == modificationDate(info)
+            && isNonAlias(item.parent, item.name)
+    }
+
+    private static func modificationDate(_ info: stat) -> Date {
+        let stamp = info.st_mtimespec
+        return Date(timeIntervalSince1970: Double(stamp.tv_sec) + Double(stamp.tv_nsec) / 1e9)
+    }
+
+    // Finder aliases are regular files. Check kIsAlias in the big-endian Finder
+    // flags at offset 8 without opening the file or resolving its target.
+    private static func isNonAlias(_ parent: Int32, _ name: String) -> Bool {
+        var attrs = attrlist()
+        attrs.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attrs.commonattr = attrgroup_t(ATTR_CMN_FNDRINFO)
+        let header = MemoryLayout<UInt32>.size
+        return withUnsafeTemporaryAllocation(byteCount: header + 32, alignment: 4) { bytes in
+            guard getattrlistat(parent, name, &attrs, bytes.baseAddress, bytes.count, UInt(FSOPT_NOFOLLOW)) == 0,
+                  Int(bytes.load(as: UInt32.self)) == bytes.count else { return false }
+            return bytes[header + 8] & 0x80 == 0
+        }
     }
 
     private static func clean(_ raw: String) -> String {
