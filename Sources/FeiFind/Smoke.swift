@@ -40,12 +40,20 @@ import FinderCore
             return check()
         }
         guard await until({ app.index.ready }), app.index.snapshot.count == 1, app.index.watching else { print("fixture_index_failed"); return false }
-        guard app.key.registered, let saved = try? storage.preferences() else { print("automatic_hotkey_failed"); return false }
+        guard let saved = try? storage.preferences() else { print("fixture_settings_failed"); return false }
         let primary = !saved.alternateKey
+        let isolated = !app.key.registered
+        if isolated {
+            guard ProcessInfo.processInfo.environment["FEIFIND_SMOKE_ISOLATED_KEYS"] == "1",
+                  !app.key.register(alternate: false), app.key.conflict,
+                  !app.key.register(alternate: true), app.key.conflict,
+                  app.key.register(alternate: false, isolated: true) else { print("automatic_hotkey_failed"); return false }
+            print("standard_hotkeys=occupied smoke_only=ctrl_option_shift_cmd_F18")
+        } else { print("option_space=\(primary)") }
         let conflict = GlobalKey()
-        let blocked = !conflict.register(alternate: !primary)
+        let blocked = !conflict.register(alternate: !primary, isolated: isolated) && conflict.conflict
         conflict.stop()
-        print("option_space=\(primary) duplicate_blocked=\(blocked)")
+        print("duplicate_blocked=\(blocked)")
         let start = ProcessInfo.processInfo.systemUptime
         guard dispatch(), await until({ app.launcher.isReady }) else { print("focus_failed"); return false }
         print(String(format: "carbon_dispatch_to_focus_ms=%.2f", (ProcessInfo.processInfo.systemUptime - start) * 1000))
@@ -64,7 +72,7 @@ import FinderCore
         }
         print(String(format: "warm_focus_median_ms=%.2f", warm.sorted()[2]))
         app.key.stop()
-        let released = conflict.register(alternate: !primary)
+        let released = conflict.register(alternate: !primary, isolated: isolated)
         conflict.stop()
         print("pinyin_hit=true private_favorite=true hidden=true released=\(released)")
         return blocked && released
