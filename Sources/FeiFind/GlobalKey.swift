@@ -6,14 +6,18 @@ import Carbon.HIToolbox
     private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
     var registered: Bool { ref != nil }
+    private(set) var conflict = false
     var pressed: (() -> Void)?
 
-    @discardableResult func register(alternate: Bool) -> Bool {
+    @discardableResult func register(alternate: Bool, isolated: Bool = false) -> Bool {
         stop()
         let target = GetApplicationEventTarget()
-        let flags = UInt32(optionKey | (alternate ? controlKey : 0))
-        guard RegisterEventHotKey(UInt32(kVK_Space), flags, Self.identifier, target,
-                                  UInt32(kEventHotKeyExclusive), &ref) == noErr else { return false }
+        let code = isolated ? kVK_F18 : kVK_Space
+        let flags = isolated ? cmdKey | controlKey | optionKey | shiftKey : optionKey | (alternate ? controlKey : 0)
+        let status = RegisterEventHotKey(UInt32(code), UInt32(flags), Self.identifier, target,
+                                         UInt32(kEventHotKeyExclusive), &ref)
+        conflict = status == eventHotKeyExistsErr
+        guard status == noErr else { return false }
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let result = InstallEventHandler(target, { _, event, raw in
             var id = EventHotKeyID()

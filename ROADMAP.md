@@ -10,8 +10,9 @@
 - 在不同系统版本上验证首次启动和升级回退。评估 Developer ID 签名和 Apple 公证；具备凭据并通过干净系统验证前，继续明确标注未公证。
 - 用固定样本跟踪首次建索引时间、唤出耗时、查询 P95 和内存，不以真实用户的文件做公开基准。
 
-## 1.1 · 同名文件，一眼分清
+## 1.1 · 选文件联动试用与同名文件辨认
 
+- 先在独立宿主验证「打开」面板同目录与跨目录预选，检查保存窗口不触发、撤权即停、取消不提交。微信需另行实测。不支持的窗口保留手动操作。
 - 改进长路径的展示，让同名结果中不同的目录更容易辨认。试验关键词高亮和紧凑列表。
 - 让「还在扫描」「没有匹配」「没有访问权限」分别给出下一步。检查浅色、深色和高对比度下的可读性。
 - 验收：只用键盘完成搜索、筛选、预览和定位；用 VoiceOver 核对焦点、行名和操作提示。
@@ -34,7 +35,7 @@ These are proposals, not release dates or shipped features. Data safety, missing
 | Candidate | Goal | How to check it |
 | --- | --- | --- |
 | **1.0.x** | More reliable installation and search | Reproduce access and rename problems with synthetic fixtures, add regression tests, check rollback and measure startup, query latency and memory. Evaluate Developer ID signing and notarization on a clean Mac. |
-| **1.1** | Tell same-name results apart | Improve long paths and status messages, explore highlighting and density, then test keyboard navigation, VoiceOver, contrast and both appearances. |
+| **1.1** | Trial Open-panel search and distinguish similar files | Test same- and cross-directory preselection, cancellation, permission loss and Save rejection in isolation. Verify WeChat separately. Improve paths and status, then test keyboard navigation, VoiceOver, contrast and both appearances. |
 | **1.2** | Simplified Chinese and English UI | Localize menus, filters, dates, help and errors. Check for clipping and ensure language changes preserve paths, preferences, favorites and pinyin results. Consider other languages after user review. |
 
 Open/Save dialog switching, external and network volumes, scripts, plugins, content indexing and sync are exploratory only. Before expanding access, document consent, opt-out and data removal. [Share a fictional search example or request a language](https://github.com/xffighting/FeiFind/issues).

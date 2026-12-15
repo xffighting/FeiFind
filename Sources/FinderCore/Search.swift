@@ -4,6 +4,8 @@ import Darwin
 public struct Preferences: Codable, Equatable, Sendable {
     public var scope = Scope()
     public var alternateKey = false
+    /// Only an explicit true enables the picker; older preferences omit this key.
+    public var pickerEnabled: Bool?
     public var favorites: Set<String> = []
     public struct Visit: Codable, Equatable, Sendable {
         let count: Int
@@ -16,6 +18,30 @@ public struct Preferences: Codable, Equatable, Sendable {
         if history.count > 500, let oldest = history.min(by: { $0.value.last < $1.value.last }) {
             history[oldest.key] = nil
         }
+    }
+}
+
+package enum PickerSetting {
+    // Revocation takes effect even if the write fails. Never skip an equal-value
+    // retry: the persisted setting may still be on. Opt-in requires a saved choice.
+    package static func setEnabled(_ enabled: Bool, current: Preferences, apply: (Preferences) -> Void,
+                                   save: (Preferences) throws -> Void) throws {
+        var next = current
+        next.pickerEnabled = enabled
+        if !enabled { apply(next) }
+        try save(next)
+        if enabled { apply(next) }
+    }
+
+    package static let retryTitle = "重试保存关闭设置"
+    package static let disableWarning = """
+    本次已关闭联动，但设置未保存。重启飞寻后联动可能恢复。
+
+    请检查磁盘空间和写入权限，然后在飞寻菜单栏中选择「\(retryTitle)」。也可在「系统设置 → 隐私与安全性 → 辅助功能」中关闭飞寻，撤销权限。
+    """
+
+    package static func searchHint(registered: Bool, keyName: String) -> String {
+        registered ? "按 \(keyName) 搜索" : "从菜单栏的飞寻图标选择「打开飞寻」进行搜索"
     }
 }
 

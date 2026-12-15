@@ -6,6 +6,11 @@
 
 Stable versions follow SemVer: patches for fixes, minor versions for compatible features and major versions for breaking changes. See GitHub Releases for publication dates and the roadmap for proposals.
 
+## 1.1.0 · 试用中，未发布 / Unreleased trial
+
+- 可选的「打开」窗口搜索和单文件预选。默认关闭，仅此功能需要辅助功能权限。旧设置保留；普通搜索的回车行为不变。不能验证预选时请手动核对。真实跨进程和微信联动尚未验证。
+- Optional search and single-file preselection for compatible Open panels. Off by default; only this feature needs Accessibility. Existing settings and normal Return behavior are preserved. Verify manually if selection cannot be confirmed. Cross-process and WeChat integration remain unverified.
+
 ## [1.0.0](https://github.com/xffighting/FeiFind/releases/tag/v1.0.0) · 首个版本 / Initial version
 
 - **检索 / Search** — 本地索引覆盖可访问的主目录项目和可选的应用目录。支持中文、拼音首字母、全拼、路径片段与多词匹配。Local search for files, folders and apps by name, pinyin, initials, path fragments and multiple terms.
